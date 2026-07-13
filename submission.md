@@ -116,3 +116,15 @@ This trace shows the route layer as orchestration and the service layer as sourc
 - **Model serialization pattern:** Most models expose `to_dict()` for stable JSON responses.
 - **Relational modeling pattern:** Join tables are used explicitly for social graph, tags, and ordered playlist contents.
 - **Bug-hunt layout:** Existing issues in `README.md` map directly to service modules, which makes debugging traceable from endpoint -> route -> service.
+
+## Bug Discovery Added (Streak Logic)
+
+I identified and fixed a streak-related bug in `services/streak_service.py`:
+
+- **Observed issue:** Consecutive-day listens failed to increment when the second day was Sunday.
+- **Root cause:** `update_listening_streak()` had a Sunday guard (`today.weekday() != 6`) in the `days_since_last == 1` branch, so valid Saturday -> Sunday progression reset incorrectly.
+- **Fix applied:** Removed the Sunday special-case and used pure day-gap logic:
+  - `days_since_last == 0` -> no change
+  - `days_since_last == 1` -> increment streak
+  - otherwise -> reset to 1
+- **Endpoint impact:** `GET /users/<user_id>/streak` now reflects correct streak progression after listen events handled by `POST /songs/<song_id>/listen`.
