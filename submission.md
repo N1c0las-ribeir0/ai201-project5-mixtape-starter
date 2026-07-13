@@ -89,7 +89,7 @@ The app follows a layered pattern:
 
 - `GET /feed/<user_id>/listening-now`
   - Calls `feed_service.get_friends_listening_now()`.
-  - Filters to recent events (24-hour window), deduplicated to one latest event per friend.
+  - Filters to events from the current UTC day (start-of-day cutoff), deduplicated to one latest event per friend.
 
 - `GET /feed/<user_id>/activity`
   - Calls `feed_service.get_activity_feed()`.
@@ -128,3 +128,25 @@ I identified and fixed a streak-related bug in `services/streak_service.py`:
   - `days_since_last == 1` -> increment streak
   - otherwise -> reset to 1
 - **Endpoint impact:** `GET /users/<user_id>/streak` now reflects correct streak progression after listen events handled by `POST /songs/<song_id>/listen`.
+
+## Bug Discovery Added (Friends Listening Now Cutoff)
+
+I identified and fixed a feed recency bug in `services/feed_service.py`:
+
+- **Observed issue:** `GET /feed/<user_id>/listening-now` kept showing "yesterday night" events as "listening now" until the same hour the next day.
+- **Root cause:** The service used a rolling 24-hour window (`datetime.now(timezone.utc) - timedelta(hours=24)`), which does not match the expected "today" behavior.
+- **Fix applied:** Replaced the rolling threshold with start-of-day logic:
+  - `now = datetime.now(timezone.utc)`
+  - `cutoff = now.replace(hour=0, minute=0, second=0, microsecond=0)`
+  - filter with `ListeningEvent.listened_at >= cutoff`
+- **Behavior impact:** The listening-now feed now reflects "played today" instead of "played in the last 24 hours."
+
+## Bug Discovery Added (Duplicate Search Results)
+
+I identified and fixed a duplicate-results bug in `services/search_service.py`:
+
+- **Observed issue:** Songs with multiple tags could show up more than once in `GET /songs/search?q=<term>` results.
+- **Root cause:** `search_songs()` performed an `outerjoin(song_tags, Song.id == song_tags.c.song_id)` that was never used for filtering. Since the join fans out one row per matching tag, songs with 2+ tags produced duplicate `Song` rows at the SQL level.
+- **Fix applied:** Removed the unnecessary `outerjoin` (and the now-unused `Tag`/`song_tags` import), leaving the query to filter directly on `Song.title`/`Song.artist`:
+  - `db.session.query(Song).filter(db.or_(Song.title.ilike(...), Song.artist.ilike(...))).all()`
+- **Behavior impact:** `GET /songs/search` now returns each matching song exactly once, regardless of how many tags it has.
