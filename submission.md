@@ -1,0 +1,118 @@
+# Mixtape Codebase Map
+
+## Main Idea of the Repo
+
+`ai201-project5-mixtape-starter` is a Flask + SQLAlchemy backend for a social music app. Users can share songs, search tracks, create collaborative playlists, log listening activity, track listening streaks, and view friend activity feeds. The project is intentionally structured as a bug-hunt exercise: routes are thin, and most behavioral issues are expected in the `services/` layer.
+
+## Architecture
+
+The app follows a layered pattern:
+
+- **`app.py` (application factory)**
+  - Creates the Flask app, configures SQLAlchemy, registers blueprints, and initializes tables.
+  - Registers route groups under `/songs`, `/playlists`, `/users`, and `/feed`.
+
+- **`models.py` (data model layer)**
+  - Defines core entities: `User`, `Song`, `Playlist`, `ListeningEvent`, `Rating`, `Notification`, and `Tag`.
+  - Uses association tables for many-to-many relationships:
+    - `friendships` (`User <-> User`)
+    - `song_tags` (`Song <-> Tag`)
+    - `playlist_entries` (`Playlist <-> Song`) with metadata such as `position`, `added_by`, and `added_at`.
+
+- **`routes/` (HTTP boundary layer)**
+  - Handles request parsing, required-field checks, and response formatting.
+  - Delegates business logic to services and converts `ValueError` into JSON error responses.
+
+- **`services/` (business logic layer)**
+  - Encapsulates logic for streak updates, feed generation, search, playlist retrieval, and notification workflows.
+  - This is the main location where project bugs are expected.
+
+- **`tests/` (behavior checks)**
+  - `test_streaks.py`, `test_search.py`, and `test_playlists.py` validate core service behavior.
+
+- **`seed_data.py`**
+  - Populates a local DB with sample users/songs/playlists/events for manual testing.
+
+## Main Endpoints (and what they do)
+
+### Songs
+
+- `GET /songs/search?q=<term>`
+  - Calls `search_service.search_songs()`.
+  - Returns matching songs (title/artist) with tag data.
+
+- `GET /songs/<song_id>`
+  - Calls `search_service.get_song()`.
+  - Returns one song detail by ID.
+
+- `POST /songs/<song_id>/rate`
+  - Calls `notification_service.rate_song()`.
+  - Creates or updates a `Rating` for `(user_id, song_id)`.
+
+- `POST /songs/<song_id>/listen`
+  - Calls `streak_service.record_listening_event()`.
+  - Creates `ListeningEvent` and updates user streak state.
+
+### Playlists
+
+- `POST /playlists/`
+  - Calls `playlist_service.create_playlist()`.
+  - Creates playlist metadata (`name`, `created_by`, `is_collaborative`).
+
+- `GET /playlists/<playlist_id>`
+  - Calls `playlist_service.get_playlist()`.
+  - Returns playlist metadata.
+
+- `GET /playlists/<playlist_id>/songs`
+  - Calls `playlist_service.get_playlist_songs()`.
+  - Returns songs in playlist order.
+
+- `POST /playlists/<playlist_id>/songs`
+  - Calls `notification_service.add_to_playlist()`.
+  - Adds song to playlist and may create a notification for the song sharer.
+
+### Users
+
+- `GET /users/<user_id>`
+  - Directly loads `User` from DB and returns profile/streak snapshot.
+
+- `GET /users/<user_id>/streak`
+  - Calls `streak_service.get_streak()`.
+
+- `GET /users/<user_id>/notifications?unread_only=true|false`
+  - Calls `notification_service.get_notifications()`.
+
+- `POST /users/notifications/<notification_id>/read`
+  - Calls `notification_service.mark_as_read()`.
+
+### Feed
+
+- `GET /feed/<user_id>/listening-now`
+  - Calls `feed_service.get_friends_listening_now()`.
+  - Filters to recent events (24-hour window), deduplicated to one latest event per friend.
+
+- `GET /feed/<user_id>/activity`
+  - Calls `feed_service.get_activity_feed()`.
+  - Returns latest friend events (default limit 20), regardless of recency window.
+
+## Data Flow Example (Concrete)
+
+### Feature: User adds a song to a playlist and the original sharer gets notified
+
+1. Client sends `POST /playlists/<playlist_id>/songs` with `song_id` and `added_by`.
+2. `routes/playlists.py` validates inputs and calls `notification_service.add_to_playlist()`.
+3. Service verifies referenced `Song`, `User` (adder), and `Playlist` exist.
+4. If the song is not already in the playlist, it appends via the relationship and commits.
+5. If `added_by` is different from `song.shared_by`, service calls `create_notification()`.
+6. `Notification` row is persisted with type `song_added_to_playlist`.
+7. Recipient can later fetch it via `GET /users/<user_id>/notifications` and mark read via `POST /users/notifications/<notification_id>/read`.
+
+This trace shows the route layer as orchestration and the service layer as source of state transitions and side effects.
+
+## Patterns I Notice
+
+- **Thin-route pattern:** Routes are mostly adapters (validate input -> call service -> format JSON).
+- **Service-centric behavior:** Core decisions (deduping, recency windows, streak transitions, notification creation) live in `services/`.
+- **Model serialization pattern:** Most models expose `to_dict()` for stable JSON responses.
+- **Relational modeling pattern:** Join tables are used explicitly for social graph, tags, and ordered playlist contents.
+- **Bug-hunt layout:** Existing issues in `README.md` map directly to service modules, which makes debugging traceable from endpoint -> route -> service.
